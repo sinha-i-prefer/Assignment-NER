@@ -4,6 +4,8 @@ Uses Hugging Face pipeline() API to identify named entities from text.
 Detects: Person Names, Organizations, Locations, Dates, and Miscellaneous entities.
 """
 
+import re
+
 import gradio as gr
 from transformers import pipeline
 
@@ -21,6 +23,7 @@ ENTITY_LABELS = {
     "PER": "👤 Person",
     "ORG": "🏢 Organization",
     "LOC": "📍 Location",
+    "DATE": "📅 Date",
     "MISC": "🏷️ Miscellaneous",
 }
 
@@ -28,8 +31,58 @@ ENTITY_COLORS = {
     "PER": "#6366f1",   # Indigo
     "ORG": "#f59e0b",   # Amber
     "LOC": "#10b981",   # Emerald
+    "DATE": "#ef4444",   # Red
     "MISC": "#8b5cf6",  # Violet
 }
+
+# ── Date detection via regex ──────────────────────────────────────────
+# Covers common date formats: "January 15, 2025", "15 Jan 2025",
+# "2025-01-15", "01/15/2025", "Q4 2024", month+year, standalone years, etc.
+_MONTHS = (
+    r"(?:January|February|March|April|May|June|July|August|September|"
+    r"October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+)
+
+DATE_PATTERNS = re.compile(
+    r"(?:"
+    # Month DD, YYYY  or  Month DD YYYY
+    rf"{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s*\d{{2,4}}"
+    r"|"
+    # DD Month YYYY
+    rf"\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTHS}\.?,?\s*\d{{2,4}}"
+    r"|"
+    # Month YYYY  (e.g. "March 2024")
+    rf"{_MONTHS}\.?\s+\d{{4}}"
+    r"|"
+    # ISO / slash dates: YYYY-MM-DD, DD/MM/YYYY, MM-DD-YYYY, etc.
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    r"|"
+    r"\d{1,2}[-/]\d{1,2}[-/]\d{2,4}"
+    r"|"
+    # Quarter references: Q1 2024, Q4 2023
+    r"Q[1-4]\s*\d{4}"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_dates(text: str) -> list[dict]:
+    """Find date spans in *text* and return them as pseudo-NER results."""
+    dates = []
+    for m in DATE_PATTERNS.finditer(text):
+        dates.append({
+            "entity_group": "DATE",
+            "word": m.group(),
+            "start": m.start(),
+            "end": m.end(),
+            "score": 1.0,  # Regex match → full confidence
+        })
+    return dates
+
+
+def _overlaps(a: dict, b: dict) -> bool:
+    """Check if two entity spans overlap."""
+    return a["start"] < b["end"] and b["start"] < a["end"]
 
 
 def extract_entities(text: str):
@@ -41,8 +94,17 @@ def extract_entities(text: str):
     if not text or not text.strip():
         return [], "⚠️ Please enter some text to analyze."
 
-    # Run inference
-    results = ner_pipeline(text)
+    # Run NER inference
+    ner_results = list(ner_pipeline(text))
+
+    # Detect dates via regex and merge (skip if overlapping with NER spans)
+    date_entities = detect_dates(text)
+    for date_ent in date_entities:
+        if not any(_overlaps(date_ent, ner_ent) for ner_ent in ner_results):
+            ner_results.append(date_ent)
+
+    # Sort by position in text
+    results = sorted(ner_results, key=lambda e: e["start"])
 
     if not results:
         return [], "No named entities found in the provided text."
@@ -154,6 +216,7 @@ CUSTOM_CSS = """
 .entity-PER  { background: #6366f1 !important; color: #fff !important; }
 .entity-ORG  { background: #f59e0b !important; color: #fff !important; }
 .entity-LOC  { background: #10b981 !important; color: #fff !important; }
+.entity-DATE { background: #ef4444 !important; color: #fff !important; }
 .entity-MISC { background: #8b5cf6 !important; color: #fff !important; }
 
 /* ── Cards ───────────────────────────────── */
@@ -212,6 +275,7 @@ with gr.Blocks(
             <span style="background:#6366f1;">👤 Person</span>
             <span style="background:#f59e0b;">🏢 Organization</span>
             <span style="background:#10b981;">📍 Location</span>
+            <span style="background:#ef4444;">📅 Date</span>
             <span style="background:#8b5cf6;">🏷️ Miscellaneous</span>
         </div>
         """
